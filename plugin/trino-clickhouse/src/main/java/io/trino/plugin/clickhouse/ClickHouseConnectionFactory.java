@@ -15,21 +15,39 @@ package io.trino.plugin.clickhouse;
 
 import io.trino.plugin.jdbc.ConnectionFactory;
 import io.trino.plugin.jdbc.ForwardingConnection;
+import io.trino.plugin.jdbc.credential.CredentialProvider;
 import io.trino.spi.connector.ConnectorSession;
 import jakarta.annotation.PreDestroy;
 
 import java.sql.Connection;
+import java.sql.Driver;
 import java.sql.SQLException;
+import java.util.Optional;
+import java.util.Properties;
 
 import static java.util.Objects.requireNonNull;
 
 public class ClickHouseConnectionFactory
         implements ConnectionFactory
 {
+    private final Driver driver;
+    private final String connectionUrl;
+    private final Properties connectionProperties;
+    private final CredentialProvider credentialProvider;
     private final ConnectionFactory delegate;
 
-    public ClickHouseConnectionFactory(ConnectionFactory delegate)
+    public ClickHouseConnectionFactory(
+            Driver driver,
+            String connectionUrl,
+            Properties connectionProperties,
+            CredentialProvider credentialProvider,
+            ConnectionFactory delegate)
     {
+        this.driver = requireNonNull(driver, "driver is null");
+        this.connectionUrl = requireNonNull(connectionUrl, "connectionUrl is null");
+        this.connectionProperties = new Properties();
+        this.connectionProperties.putAll(requireNonNull(connectionProperties, "connectionProperties is null"));
+        this.credentialProvider = requireNonNull(credentialProvider, "credentialProvider is null");
         this.delegate = requireNonNull(delegate, "delegate is null");
     }
 
@@ -37,14 +55,36 @@ public class ClickHouseConnectionFactory
     public Connection openConnection(ConnectorSession session)
             throws SQLException
     {
+        Optional<String> sessionId = ClickHouseWriteSession.current();
+        if (sessionId.isEmpty()) {
+            return disableTransactions(delegate.openConnection(session));
+        }
+        Properties properties = new Properties();
+        properties.putAll(connectionProperties);
+        credentialProvider.getConnectionUser(Optional.of(session.getIdentity()))
+                .ifPresent(user -> properties.setProperty("user", user));
+        credentialProvider.getConnectionPassword(Optional.of(session.getIdentity()))
+                .ifPresent(password -> properties.setProperty("password", password));
+        // One ClickHouse session for every write connection of this query. The driver retries
+        // ERROR_SESSION_IS_LOCKED until session_timeout, because a session runs one statement at a time.
+        properties.setProperty("session_id", sessionId.get());
+        properties.setProperty("session_timeout", ClickHouseWriteSession.SESSION_TIMEOUT_SECONDS);
+        properties.setProperty("repeat_on_session_lock", "true");
+        Connection connection = driver.connect(connectionUrl, properties);
+        if (connection == null) {
+            throw new SQLException("Driver does not accept " + connectionUrl);
+        }
+        return disableTransactions(connection);
+    }
+
+    private static Connection disableTransactions(Connection connection)
+    {
         return new ForwardingConnection()
         {
-            private final Connection delegate = ClickHouseConnectionFactory.this.delegate.openConnection(session);
-
             @Override
             protected Connection delegate()
             {
-                return delegate;
+                return connection;
             }
 
             // Since https://github.com/ClickHouse/clickhouse-jdbc/commit/259682eaa8d5af741e4df57ca745f21ae3ae574c setAutoCommit(false) will fail
