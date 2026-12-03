@@ -142,7 +142,6 @@ public final class SortingFileWriter
     {
         flushed = true;
 
-        sortBuffer.clear();
         Closeable rollbackAction = createRollbackAction(fileSystem, tempFiles);
         if (!sortBuffer.isEmpty()) {
             // skip temporary files entirely if the total output size is small

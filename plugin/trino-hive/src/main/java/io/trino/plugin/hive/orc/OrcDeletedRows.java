@@ -35,6 +35,7 @@ import jakarta.annotation.Nullable;
 
 import java.io.IOException;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -311,10 +312,13 @@ public class OrcDeletedRows
                 try {
                     if (currentPageSource == null) {
                         String deleteDeltaDirectory = deleteDeltaDirectories.next();
-                        currentPath = createPath(acidInfo, deleteDeltaDirectory, sourceFileName);
-                        TrinoInputFile inputFile = fileSystem.newInputFile(currentPath);
-                        if (inputFile.exists()) {
-                            currentPageSource = pageSourceFactory.createPageSource(inputFile).orElseGet(EmptyPageSource::new);
+                        for (Location candidate : deleteFileCandidates(acidInfo, deleteDeltaDirectory, sourceFileName)) {
+                            TrinoInputFile inputFile = fileSystem.newInputFile(candidate);
+                            if (inputFile.exists()) {
+                                currentPath = candidate;
+                                currentPageSource = pageSourceFactory.createPageSource(inputFile).orElseGet(EmptyPageSource::new);
+                                break;
+                            }
                         }
                     }
 
@@ -387,21 +391,24 @@ public class OrcDeletedRows
         return sizeOfObjectArray(rowCount) + ((long) rowCount * RowId.INSTANCE_SIZE) + pageSize;
     }
 
-    private static Location createPath(AcidInfo acidInfo, String deleteDeltaDirectory, String fileName)
+    private static List<Location> deleteFileCandidates(AcidInfo acidInfo, String deleteDeltaDirectory, String fileName)
     {
         Location directory = Location.of(acidInfo.getPartitionLocation()).appendPath(deleteDeltaDirectory);
-
-        // When direct insert is enabled base and delta directories contain bucket_[id]_[attemptId] files
-        // but delete delta directories contain bucket files without attemptId so we have to remove it from filename.
-        if (hasAttemptId(fileName)) {
-            return directory.appendPath(fileName.substring(0, fileName.lastIndexOf('_')));
-        }
-
         if (!acidInfo.getOriginalFiles().isEmpty()) {
             // Original file format is different from delete delta, construct delete delta file path from bucket ID of original file.
-            return bucketFileName(directory, acidInfo.getBucketId());
+            return List.of(bucketFileName(directory, acidInfo.getBucketId()));
         }
-        return directory.appendPath(fileName);
+
+        // Hive 4.1 writes the delete bucket with the same name as the data file, including the
+        // attempt suffix (bucket_00000_0). Trino writes the data file without that suffix, and
+        // older direct-insert tables keep the suffix only on the data file. Try the exact name
+        // first, then the other spelling if that file is absent.
+        Location exact = directory.appendPath(fileName);
+        if (!hasAttemptId(fileName)) {
+            return List.of(exact, directory.appendPath(fileName + "_0"));
+        }
+        String stripped = fileName.substring(0, fileName.lastIndexOf('_'));
+        return List.of(exact, directory.appendPath(stripped));
     }
 
     private static class RowId
