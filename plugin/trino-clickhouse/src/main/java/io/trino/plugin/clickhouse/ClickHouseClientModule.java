@@ -77,9 +77,15 @@ public class ClickHouseClientModule
         // https://github.com/ClickHouse/clickhouse-java/issues/1584
         // in Clickhouse itself it has been left `true` by default only for backward compatibility.
         properties.setProperty(PROP_EXTERNAL_DATABASE, "false");
-        return new ClickHouseConnectionFactory(DriverConnectionFactory.builder(new DriverV1(), config.getConnectionUrl(), credentialProvider)
-                .setConnectionProperties(properties)
-                .setOpenTelemetry(openTelemetry)
-                .build());
+        DriverV1 driver = new DriverV1();
+        return new ClickHouseConnectionFactory(
+                driver,
+                config.getConnectionUrl(),
+                properties,
+                credentialProvider,
+                DriverConnectionFactory.builder(driver, config.getConnectionUrl(), credentialProvider)
+                        .setConnectionProperties(properties)
+                        .setOpenTelemetry(openTelemetry)
+                        .build());
     }
 }

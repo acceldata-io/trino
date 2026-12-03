@@ -653,9 +653,17 @@ public class TestClickHouseConnectorTest
                         "connection-password", "insert",
                         "clickhouse.map-string-as-varchar", "true",
                         "insert.non-transactional-insert.enabled", "true"));
+                String defaultCatalog = catalog + "_default";
+                getQueryRunner().createCatalog(defaultCatalog, "clickhouse", ImmutableMap.of(
+                        "connection-url", clickhouseServer.getJdbcUrl(),
+                        "connection-user", user,
+                        "connection-password", "insert",
+                        "clickhouse.map-string-as-varchar", "true"));
 
                 assertUpdate("INSERT INTO %s.%s VALUES (1, 'a'), (2, 'b')".formatted(catalog, table.getName()), 2);
-                assertQuery("SELECT * FROM " + table.getName(), "VALUES (1, 'a'), (2, 'b')");
+                // Default mode stages in a temporary Memory table, so the user does not need CREATE TABLE or SELECT.
+                assertUpdate("INSERT INTO %s.%s VALUES (3, 'c')".formatted(defaultCatalog, table.getName()), 1);
+                assertQuery("SELECT * FROM " + table.getName() + " ORDER BY id", "VALUES (1, 'a'), (2, 'b'), (3, 'c')");
             }
             finally {
                 onRemoteDatabase().execute("DROP USER " + user);
