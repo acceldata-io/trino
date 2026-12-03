@@ -600,7 +600,7 @@ public class TestMongoConnectorTest
         String unknownFieldTable = "test_unknown_field" + randomNameSuffix();
         Document document1 = new Document("col", Document.parse("{\"key1\": \"value1\", \"key2\": null}"));
         client.getDatabase("test").getCollection(unknownFieldTable).insertOne(document1);
-        assertQuery("SHOW COLUMNS FROM test." + unknownFieldTable, "SELECT 'col', 'row(key1 varchar)', '', ''");
+        assertQuery("SHOW COLUMNS FROM test." + unknownFieldTable, "SELECT 'col', 'row(\"key1\" varchar)', '', ''");
         assertQuery("SELECT col.key1 FROM test." + unknownFieldTable, "SELECT 'value1'");
         assertUpdate("DROP TABLE test." + unknownFieldTable);
 
@@ -691,7 +691,7 @@ public class TestMongoConnectorTest
                 .matches("SELECT varchar 'test', varchar 'creators', " + expectedValue);
         assertQuery(
                 "SELECT typeof(creator) FROM test." + tableName,
-                "SELECT 'row(databaseName varchar, collectionName varchar, id " + expectedType + ")'");
+                "SELECT 'row(\"databaseName\" varchar, \"collectionName\" varchar, \"id\" " + expectedType + ")'");
 
         assertUpdate("DROP TABLE test." + tableName);
     }
@@ -727,7 +727,7 @@ public class TestMongoConnectorTest
         client.getDatabase("test").getCollection(tableName).insertOne(document);
 
         assertThat(query("SELECT * FROM test." + tableName))
-                .failure().hasMessageContaining("DBRef should have 3 fields : row(databaseName varchar, collectionName varchar)");
+                .failure().hasMessageContaining("DBRef should have 3 fields : row(\"databaseName\" varchar, \"collectionName\" varchar)");
 
         assertUpdate("DROP TABLE test." + tableName);
     }
@@ -1571,7 +1571,7 @@ public class TestMongoConnectorTest
                 .isNotFullyPushedDown(ProjectNode.class);
         assertQuery(
                 "SELECT typeof(creator) FROM test." + tableName,
-                "SELECT 'row(databaseName varchar, collectionName varchar, id " + expectedType + ")'");
+                "SELECT 'row(\"databaseName\" varchar, \"collectionName\" varchar, \"id\" " + expectedType + ")'");
 
         assertUpdate("DROP TABLE test." + tableName);
     }
@@ -1608,7 +1608,7 @@ public class TestMongoConnectorTest
                 .isNotFullyPushedDown(ProjectNode.class);
         assertQuery(
                 "SELECT typeof(parent.creator) FROM test." + tableName,
-                "SELECT 'row(databaseName varchar, collectionName varchar, id " + expectedType + ")'");
+                "SELECT 'row(\"databaseName\" varchar, \"collectionName\" varchar, \"id\" " + expectedType + ")'");
 
         assertUpdate("DROP TABLE test." + tableName);
     }
@@ -1644,7 +1644,7 @@ public class TestMongoConnectorTest
                 .isNotFullyPushedDown(ProjectNode.class);
         assertQuery(
                 "SELECT typeof(parent.id), typeof(parent.id.id) FROM test." + tableName,
-                "SELECT 'row(databaseName varchar, collectionName varchar, id %1$s)', '%1$s'".formatted(expectedType));
+                "SELECT 'row(\"databaseName\" varchar, \"collectionName\" varchar, \"id\" %1$s)', '%1$s'".formatted(expectedType));
 
         assertUpdate("DROP TABLE test." + tableName);
     }
