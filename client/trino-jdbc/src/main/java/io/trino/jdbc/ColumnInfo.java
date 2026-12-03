@@ -241,6 +241,8 @@ class ColumnInfo
                 return Types.DATE;
             case "decimal":
                 return Types.DECIMAL;
+            case "number":
+                return Types.VARCHAR;
             case "unknown":
                 return Types.NULL;
             default:
