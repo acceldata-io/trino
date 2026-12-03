@@ -34,6 +34,7 @@ public class DecimalConfig
     {
         STRICT,
         ALLOW_OVERFLOW,
+        MAP_TO_NUMBER,
         /**/;
     }
 

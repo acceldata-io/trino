@@ -4414,7 +4414,7 @@ public class TestDeltaLakeConnectorTest
         try (TestTable testTable = newTrinoTable(
                 "test_timestamp_coercion_on_create_table_as_with_row_type",
                 "AS SELECT CAST(row(%s) AS row(value timestamp(6))) ts".formatted(actualValue))) {
-            assertThat(getColumnType(testTable.getName(), "ts")).isEqualTo("row(value timestamp(6))");
+            assertThat(getColumnType(testTable.getName(), "ts")).isEqualTo("row(\"value\" timestamp(6))");
             assertThat(query("SELECT ts.value FROM " + testTable.getName()))
                     .skippingTypesCheck()
                     .matches("VALUES " + expectedValue);
@@ -4427,7 +4427,7 @@ public class TestDeltaLakeConnectorTest
         try (TestTable testTable = newTrinoTable(
                 "test_char_coercion_on_create_table_as_with_row_type",
                 "AS SELECT CAST(row(%s) AS row(value %s)) col".formatted(actualValue, actualTypeLiteral))) {
-            assertThat(getColumnType(testTable.getName(), "col")).isEqualTo("row(value varchar)");
+            assertThat(getColumnType(testTable.getName(), "col")).isEqualTo("row(\"value\" varchar)");
             assertThat(query("SELECT col.value FROM " + testTable.getName()))
                     .skippingTypesCheck()
                     .matches("VALUES " + expectedValue);
@@ -4580,7 +4580,7 @@ public class TestDeltaLakeConnectorTest
 
         testAddColumnWithTypeCoercion("array(char(10))", "array(varchar)");
         testAddColumnWithTypeCoercion("map(char(20), char(30))", "map(varchar, varchar)");
-        testAddColumnWithTypeCoercion("row(x char(40))", "row(x varchar)");
+        testAddColumnWithTypeCoercion("row(x char(40))", "row(\"x\" varchar)");
     }
 
     private void testAddColumnWithTypeCoercion(String columnType, String expectedColumnType)
