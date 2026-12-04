@@ -23,6 +23,7 @@ import io.airlift.configuration.ConfigBinder;
 import io.opentelemetry.api.OpenTelemetry;
 import io.trino.plugin.jdbc.BaseJdbcConfig;
 import io.trino.plugin.jdbc.ConnectionFactory;
+import io.trino.plugin.jdbc.DecimalConfig;
 import io.trino.plugin.jdbc.DecimalModule;
 import io.trino.plugin.jdbc.DriverConnectionFactory;
 import io.trino.plugin.jdbc.ForBaseJdbc;
@@ -41,6 +42,7 @@ import static com.google.inject.multibindings.Multibinder.newSetBinder;
 import static com.google.inject.multibindings.OptionalBinder.newOptionalBinder;
 import static io.airlift.configuration.ConfigBinder.configBinder;
 import static io.trino.plugin.clickhouse.ClickHouseClient.DEFAULT_DOMAIN_COMPACTION_THRESHOLD;
+import static io.trino.plugin.jdbc.DecimalConfig.DecimalMapping.MAP_TO_NUMBER;
 import static io.trino.plugin.jdbc.JdbcModule.bindSessionPropertiesProvider;
 import static io.trino.plugin.jdbc.JdbcModule.bindTablePropertiesProvider;
 
@@ -56,6 +58,8 @@ public class ClickHouseClientModule
         newOptionalBinder(binder, QueryBuilder.class).setBinding().to(ClickHouseQueryBuilder.class).in(Scopes.SINGLETON);
         bindTablePropertiesProvider(binder, ClickHouseTableProperties.class);
         configBinder(binder).bindConfigDefaults(JdbcMetadataConfig.class, config -> config.setDomainCompactionThreshold(DEFAULT_DOMAIN_COMPACTION_THRESHOLD));
+        // Precision above 38 maps to NUMBER unless the catalog sets decimal-mapping.
+        configBinder(binder).bindConfigDefaults(DecimalConfig.class, config -> config.setDecimalMapping(MAP_TO_NUMBER));
         binder.install(new DecimalModule());
         newSetBinder(binder, ConnectorTableFunction.class).addBinding().toProvider(Query.class).in(Scopes.SINGLETON);
     }
@@ -73,9 +77,15 @@ public class ClickHouseClientModule
         // https://github.com/ClickHouse/clickhouse-java/issues/1584
         // in Clickhouse itself it has been left `true` by default only for backward compatibility.
         properties.setProperty(PROP_EXTERNAL_DATABASE, "false");
-        return new ClickHouseConnectionFactory(DriverConnectionFactory.builder(new DriverV1(), config.getConnectionUrl(), credentialProvider)
-                .setConnectionProperties(properties)
-                .setOpenTelemetry(openTelemetry)
-                .build());
+        DriverV1 driver = new DriverV1();
+        return new ClickHouseConnectionFactory(
+                driver,
+                config.getConnectionUrl(),
+                properties,
+                credentialProvider,
+                DriverConnectionFactory.builder(driver, config.getConnectionUrl(), credentialProvider)
+                        .setConnectionProperties(properties)
+                        .setOpenTelemetry(openTelemetry)
+                        .build());
     }
 }

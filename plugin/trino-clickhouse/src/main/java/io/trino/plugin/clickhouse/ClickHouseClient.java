@@ -31,6 +31,7 @@ import io.trino.plugin.base.aggregation.AggregateFunctionRule;
 import io.trino.plugin.base.expression.ConnectorExpressionRewriter;
 import io.trino.plugin.base.expression.ConnectorExpressionRule.RewriteContext;
 import io.trino.plugin.base.mapping.IdentifierMapping;
+import io.trino.plugin.base.mapping.RemoteIdentifiers;
 import io.trino.plugin.clickhouse.expression.RewriteLike;
 import io.trino.plugin.clickhouse.expression.RewriteStringComparison;
 import io.trino.plugin.clickhouse.expression.RewriteStringIn;
@@ -38,6 +39,7 @@ import io.trino.plugin.jdbc.BaseJdbcClient;
 import io.trino.plugin.jdbc.BaseJdbcConfig;
 import io.trino.plugin.jdbc.ColumnMapping;
 import io.trino.plugin.jdbc.ConnectionFactory;
+import io.trino.plugin.jdbc.ForBaseJdbc;
 import io.trino.plugin.jdbc.JdbcColumnHandle;
 import io.trino.plugin.jdbc.JdbcExpression;
 import io.trino.plugin.jdbc.JdbcOutputTableHandle;
@@ -78,8 +80,10 @@ import io.trino.spi.connector.ColumnMetadata;
 import io.trino.spi.connector.ColumnPosition;
 import io.trino.spi.connector.ConnectorSession;
 import io.trino.spi.connector.ConnectorTableMetadata;
+import io.trino.spi.connector.SchemaTableName;
 import io.trino.spi.expression.ConnectorExpression;
 import io.trino.spi.expression.Variable;
+import io.trino.spi.security.ConnectorIdentity;
 import io.trino.spi.type.ArrayType;
 import io.trino.spi.type.CharType;
 import io.trino.spi.type.DecimalType;
@@ -130,6 +134,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
@@ -145,8 +150,8 @@ import static com.google.common.base.Verify.verify;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static io.airlift.slice.Slices.utf8Slice;
 import static io.airlift.slice.Slices.wrappedBuffer;
+import static io.trino.plugin.base.TemporaryTables.generateTemporaryTableName;
 import static io.trino.plugin.clickhouse.ClickHouseSessionProperties.isMapStringAsVarchar;
-import static io.trino.plugin.clickhouse.ClickHouseTableProperties.DEFAULT_TABLE_ENGINE;
 import static io.trino.plugin.clickhouse.ClickHouseTableProperties.ENGINE_PROPERTY;
 import static io.trino.plugin.clickhouse.ClickHouseTableProperties.ORDER_BY_PROPERTY;
 import static io.trino.plugin.clickhouse.ClickHouseTableProperties.PARTITION_BY_PROPERTY;
@@ -160,10 +165,12 @@ import static io.trino.plugin.clickhouse.TrinoToClickHouseWriteChecker.UINT32;
 import static io.trino.plugin.clickhouse.TrinoToClickHouseWriteChecker.UINT64;
 import static io.trino.plugin.clickhouse.TrinoToClickHouseWriteChecker.UINT8;
 import static io.trino.plugin.jdbc.DecimalConfig.DecimalMapping.ALLOW_OVERFLOW;
+import static io.trino.plugin.jdbc.DecimalConfig.DecimalMapping.MAP_TO_NUMBER;
 import static io.trino.plugin.jdbc.DecimalSessionSessionProperties.getDecimalDefaultScale;
 import static io.trino.plugin.jdbc.DecimalSessionSessionProperties.getDecimalRounding;
 import static io.trino.plugin.jdbc.DecimalSessionSessionProperties.getDecimalRoundingMode;
 import static io.trino.plugin.jdbc.JdbcErrorCode.JDBC_ERROR;
+import static io.trino.plugin.jdbc.JdbcWriteSessionProperties.isNonTransactionalInsert;
 import static io.trino.plugin.jdbc.PredicatePushdownController.DISABLE_PUSHDOWN;
 import static io.trino.plugin.jdbc.PredicatePushdownController.FULL_PUSHDOWN;
 import static io.trino.plugin.jdbc.StandardColumnMappings.bigintColumnMapping;
@@ -181,6 +188,7 @@ import static io.trino.plugin.jdbc.StandardColumnMappings.integerWriteFunction;
 import static io.trino.plugin.jdbc.StandardColumnMappings.longDecimalReadFunction;
 import static io.trino.plugin.jdbc.StandardColumnMappings.longDecimalWriteFunction;
 import static io.trino.plugin.jdbc.StandardColumnMappings.longTimestampReadFunction;
+import static io.trino.plugin.jdbc.StandardColumnMappings.numberColumnMapping;
 import static io.trino.plugin.jdbc.StandardColumnMappings.realWriteFunction;
 import static io.trino.plugin.jdbc.StandardColumnMappings.shortDecimalWriteFunction;
 import static io.trino.plugin.jdbc.StandardColumnMappings.smallintColumnMapping;
@@ -271,17 +279,22 @@ public class ClickHouseClient
     private final Type uuidType;
     private final Type ipAddressType;
     private final AtomicReference<ClickHouseVersion> clickHouseVersion = new AtomicReference<>();
+    // Opens a new ClickHouse connection, skipping the per-query connection cache so staging writes
+    // are not handed a connection created before the write session id was set.
+    private final ConnectionFactory writeConnectionFactory;
 
     @Inject
     public ClickHouseClient(
             BaseJdbcConfig config,
             ConnectionFactory connectionFactory,
+            @ForBaseJdbc ConnectionFactory writeConnectionFactory,
             QueryBuilder queryBuilder,
             TypeManager typeManager,
             IdentifierMapping identifierMapping,
             RemoteQueryModifier queryModifier)
     {
         super("\"", connectionFactory, queryBuilder, config.getJdbcTypesMappedToVarchar(), identifierMapping, queryModifier, false);
+        this.writeConnectionFactory = requireNonNull(writeConnectionFactory, "writeConnectionFactory is null");
         this.typeOperators = typeManager.getTypeOperators();
         this.uuidType = typeManager.getType(new TypeSignature(StandardTypes.UUID));
         this.ipAddressType = typeManager.getType(new TypeSignature(StandardTypes.IPADDRESS));
@@ -408,27 +421,151 @@ public class ClickHouseClient
     }
 
     @Override
-    protected void copyTableSchema(ConnectorSession session, Connection connection, String catalogName, String schemaName, String tableName, String newTableName, List<String> columnNames)
+    public JdbcOutputTableHandle beginInsertTable(ConnectorSession session, JdbcTableHandle tableHandle, List<JdbcColumnHandle> columns)
     {
-        // `CREATE TABLE tbl AS tbl2` copies the source table's engine. For a Distributed source that makes the
-        // temporary table point at the same underlying tables, so the staged rows are already visible in the target
-        // and are inserted a second time, duplicating every row. A replicated MergeTree source fails instead, because
-        // the temporary table reuses the source's replica identity (REPLICA_IS_ALREADY_EXIST). Create the temporary
-        // table with an explicit engine so that it is independent of the source, which is all that staging requires.
-        String sql = format(
-                "CREATE TABLE %s ENGINE = %s AS SELECT %s FROM %s WHERE 0 = 1",
-                quoted(null, schemaName, newTableName),
-                DEFAULT_TABLE_ENGINE.getEngineType(),
-                columnNames.stream()
-                        .map(this::quoted)
-                        .collect(joining(", ")),
-                quoted(null, schemaName, tableName));
+        if (isNonTransactionalInsert(session)) {
+            return super.beginInsertTable(session, tableHandle, columns);
+        }
+        SchemaTableName schemaTableName = tableHandle.asPlainTable().getSchemaTableName();
+        ConnectorIdentity identity = session.getIdentity();
+        verify(tableHandle.getAuthorization().isEmpty(), "Unexpected authorization is required for table: %s".formatted(tableHandle));
+        // Open a fresh connection in the query's ClickHouse session. The shared cache may already
+        // hold a connection created for metadata, and that connection does not keep temporary tables.
+        return ClickHouseWriteSession.call(session.getQueryId(), () -> {
+            try (Connection connection = writeConnectionFactory.openConnection(session)) {
+                verify(connection.getAutoCommit());
+                RemoteIdentifiers remoteIdentifiers = getRemoteIdentifiers(connection);
+                String remoteSchema = getIdentifierMapping().toRemoteSchemaName(remoteIdentifiers, identity, schemaTableName.getSchemaName());
+                String remoteTable = getIdentifierMapping().toRemoteTableName(remoteIdentifiers, identity, remoteSchema, schemaTableName.getTableName());
+                return beginInsertTable(
+                        session,
+                        connection,
+                        remoteIdentifiers,
+                        connection.getCatalog(),
+                        remoteSchema,
+                        remoteTable,
+                        columns);
+            }
+            catch (SQLException e) {
+                throw new TrinoException(JDBC_ERROR, e);
+            }
+        });
+    }
+
+    @Override
+    protected JdbcOutputTableHandle beginInsertTable(
+            ConnectorSession session,
+            Connection connection,
+            RemoteIdentifiers remoteIdentifiers,
+            String catalog,
+            String remoteSchema,
+            String remoteTable,
+            List<JdbcColumnHandle> columns)
+            throws SQLException
+    {
+        if (isNonTransactionalInsert(session)) {
+            return super.beginInsertTable(session, connection, remoteIdentifiers, catalog, remoteSchema, remoteTable, columns);
+        }
+
+        ImmutableList.Builder<String> columnNames = ImmutableList.builder();
+        ImmutableList.Builder<Type> columnTypes = ImmutableList.builder();
+        ImmutableList.Builder<JdbcTypeHandle> jdbcColumnTypes = ImmutableList.builder();
+        ImmutableList.Builder<String> definitions = ImmutableList.builder();
+        for (JdbcColumnHandle column : columns) {
+            columnNames.add(column.getColumnName());
+            columnTypes.add(column.getColumnType());
+            jdbcColumnTypes.add(column.getJdbcTypeHandle());
+            String clickHouseType = column.getJdbcTypeHandle().jdbcTypeName()
+                    .filter(type -> !type.isBlank() && !type.contains("?"))
+                    .orElseThrow(() -> new TrinoException(NOT_SUPPORTED, "ClickHouse type is required to stage insert column " + column.getColumnName()));
+            definitions.add(quoted(column.getColumnName()) + " " + toTransferType(clickHouseType));
+        }
+
+        // A real CREATE TABLE needs the CREATE TABLE grant, and CREATE TABLE AS SELECT also needs SELECT.
+        // CREATE TEMPORARY TABLE ... ENGINE = Memory needs only CREATE TEMPORARY TABLE, which input() already requires.
+        // ENGINE = Log would also require CREATE ARBITRARY TEMPORARY TABLE. The table is session-scoped, so a failed
+        // insert never leaves rows in the target: the final INSERT SELECT runs only after every page sink succeeds.
+        String temporaryTableName = generateTemporaryTableName(session);
+        execute(session, connection, format(
+                "CREATE TEMPORARY TABLE %s (%s) ENGINE = Memory",
+                quoted(temporaryTableName),
+                join(", ", definitions.build())));
+
+        return new JdbcOutputTableHandle(
+                new RemoteTableName(Optional.ofNullable(catalog), Optional.ofNullable(remoteSchema), remoteTable),
+                columnNames.build(),
+                columnTypes.build(),
+                Optional.of(jdbcColumnTypes.build()),
+                Optional.of(temporaryTableName),
+                Optional.empty());
+    }
+
+    @Override
+    public void finishInsertTable(ConnectorSession session, JdbcOutputTableHandle handle, Set<Long> pageSinkIds)
+    {
+        if (isNonTransactionalInsert(session) || handle.getTemporaryTableName().isEmpty()) {
+            super.finishInsertTable(session, handle, pageSinkIds);
+            return;
+        }
+
+        String temporaryTable = handle.getTemporaryTableName().orElseThrow();
         try {
-            execute(session, connection, sql);
+            String columns = handle.getColumnNames().stream()
+                    .map(this::quoted)
+                    .collect(joining(", "));
+            try (Connection connection = getConnection(session, handle)) {
+                execute(session, connection, format(
+                        "INSERT INTO %s (%s) SELECT %s FROM %s",
+                        postProcessInsertTableNameClause(session, quoted(handle.getRemoteTableName())),
+                        columns,
+                        columns,
+                        quoted(temporaryTable)));
+            }
         }
         catch (SQLException e) {
             throw new TrinoException(JDBC_ERROR, e);
         }
+        finally {
+            dropTable(session, new RemoteTableName(Optional.empty(), Optional.empty(), temporaryTable), true);
+        }
+    }
+
+    @Override
+    public Connection getConnection(ConnectorSession session, JdbcOutputTableHandle handle)
+            throws SQLException
+    {
+        if (isNonTransactionalInsert(session) || handle.getTemporaryTableName().isEmpty()) {
+            return super.getConnection(session, handle);
+        }
+        try {
+            return ClickHouseWriteSession.call(session.getQueryId(), () -> writeConnectionFactory.openConnection(session));
+        }
+        catch (TrinoException e) {
+            if (e.getCause() instanceof SQLException sqlException) {
+                throw sqlException;
+            }
+            throw e;
+        }
+    }
+
+    @Override
+    protected void dropTable(ConnectorSession session, RemoteTableName remoteTableName, boolean temporaryTable)
+    {
+        if (!temporaryTable) {
+            super.dropTable(session, remoteTableName, false);
+            return;
+        }
+        // Bare name: a temporary table is not in the target database. DROP is best-effort because the table
+        // disappears when the ClickHouse session ends.
+        ClickHouseWriteSession.call(session.getQueryId(), () -> {
+            try (Connection connection = writeConnectionFactory.openConnection(session)) {
+                execute(session, connection, "DROP TABLE IF EXISTS " + quoted(remoteTableName.getTableName()));
+            }
+            catch (SQLException e) {
+                // The temporary table disappears when its ClickHouse session ends.
+            }
+            return null;
+        });
     }
 
     @Override
@@ -455,10 +592,13 @@ public class ClickHouseClient
         }
         return format(
                 "INSERT INTO %s (%s) SELECT %s FROM input(%s)",
-                quoted(
-                        handle.getRemoteTableName().getCatalogName().orElse(null),
-                        handle.getRemoteTableName().getSchemaName().orElse(null),
-                        handle.getTemporaryTableName().orElseGet(() -> handle.getRemoteTableName().getTableName())),
+                // Temporary staging tables have no database qualifier.
+                handle.getTemporaryTableName()
+                        .map(this::quoted)
+                        .orElseGet(() -> quoted(
+                                handle.getRemoteTableName().getCatalogName().orElse(null),
+                                handle.getRemoteTableName().getSchemaName().orElse(null),
+                                handle.getRemoteTableName().getTableName())),
                 columnNames.stream()
                         .map(this::quoted)
                         .collect(joining(", ")),
@@ -851,6 +991,10 @@ public class ClickHouseClient
                             decimalColumnMapping(decimalType).getReadFunction(),
                             decimalWriteFunction(decimalType),
                             FULL_PUSHDOWN));
+                }
+
+                if (getDecimalRounding(session) == MAP_TO_NUMBER) {
+                    return Optional.of(numberColumnMapping());
                 }
 
                 if (getDecimalRounding(session) == ALLOW_OVERFLOW) {
