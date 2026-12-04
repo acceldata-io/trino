@@ -25,6 +25,7 @@ import io.trino.spi.block.RunLengthEncodedBlock;
 import io.trino.spi.security.ConnectorIdentity;
 import org.apache.hadoop.hive.ql.io.AcidUtils;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -89,10 +90,10 @@ public class TestOrcDeletedRows
     }
 
     @Test
-    public void testHive4DeleteFileKeepsAttemptSuffix()
+    public void testHive4DeleteFileKeepsAttemptSuffix(@TempDir Path tempDir)
             throws IOException
     {
-        Location directory = copyDeleteDeltas("bucket_00000_0");
+        Location directory = copyDeleteDeltas(tempDir, "bucket_00000_0");
         AcidInfo.Builder acidInfoBuilder = AcidInfo.builder(directory);
         addDeleteDelta(acidInfoBuilder, 4L, 4L, OptionalInt.of(0), directory);
         addDeleteDelta(acidInfoBuilder, 7L, 7L, OptionalInt.of(0), directory);
@@ -128,15 +129,76 @@ public class TestOrcDeletedRows
     }
 
     @Test
-    public void testHiveDeleteFileWhenDataFileHasNoAttemptSuffix()
+    public void testHiveDeleteFileWhenDataFileHasNoAttemptSuffix(@TempDir Path tempDir)
             throws IOException
     {
-        Location directory = copyDeleteDeltas("bucket_00000_0");
+        Location directory = copyDeleteDeltas(tempDir, "bucket_00000_0");
         AcidInfo.Builder acidInfoBuilder = AcidInfo.builder(directory);
         addDeleteDelta(acidInfoBuilder, 4L, 4L, OptionalInt.of(0), directory);
         addDeleteDelta(acidInfoBuilder, 7L, 7L, OptionalInt.of(0), directory);
 
         OrcDeletedRows deletedRows = createOrcDeletedRows(acidInfoBuilder.build().orElseThrow(), "bucket_00000");
+        Page testPage = createTestPage(0, 10);
+        Block block = deletedRows.getMaskDeletedRowsFunction(testPage, OptionalLong.empty()).apply(testPage.getBlock(0));
+        Set<Object> validRows = resultBuilder(SESSION, BIGINT)
+                .page(new Page(block))
+                .build()
+                .getOnlyColumnAsSet();
+
+        assertThat(validRows).isEqualTo(ImmutableSet.of(0L, 1L, 3L, 4L, 5L, 7L, 8L, 9L));
+    }
+
+    @Test
+    public void testDeleteFileWithAnotherAttemptId(@TempDir Path tempDir)
+            throws IOException
+    {
+        Location directory = copyDeleteDeltas(tempDir, "bucket_00000_1");
+        AcidInfo.Builder acidInfoBuilder = AcidInfo.builder(directory);
+        addDeleteDelta(acidInfoBuilder, 4L, 4L, OptionalInt.of(0), directory);
+        addDeleteDelta(acidInfoBuilder, 7L, 7L, OptionalInt.of(0), directory);
+
+        OrcDeletedRows deletedRows = createOrcDeletedRows(acidInfoBuilder.build().orElseThrow(), "bucket_00000");
+        Page testPage = createTestPage(0, 10);
+        Block block = deletedRows.getMaskDeletedRowsFunction(testPage, OptionalLong.empty()).apply(testPage.getBlock(0));
+        Set<Object> validRows = resultBuilder(SESSION, BIGINT)
+                .page(new Page(block))
+                .build()
+                .getOnlyColumnAsSet();
+
+        assertThat(validRows).isEqualTo(ImmutableSet.of(0L, 1L, 3L, 4L, 5L, 7L, 8L, 9L));
+    }
+
+    @Test
+    public void testNoDeleteFile(@TempDir Path tempDir)
+            throws IOException
+    {
+        Files.createDirectories(tempDir.resolve("delete_delta_0000004_0000004_0000"));
+        Location directory = location(tempDir);
+        AcidInfo.Builder acidInfoBuilder = AcidInfo.builder(directory);
+        addDeleteDelta(acidInfoBuilder, 4L, 4L, OptionalInt.of(0), directory);
+
+        OrcDeletedRows deletedRows = createOrcDeletedRows(acidInfoBuilder.build().orElseThrow(), "bucket_00000");
+        Page testPage = createTestPage(0, 10);
+        Block block = deletedRows.getMaskDeletedRowsFunction(testPage, OptionalLong.empty()).apply(testPage.getBlock(0));
+        Set<Object> validRows = resultBuilder(SESSION, BIGINT)
+                .page(new Page(block))
+                .build()
+                .getOnlyColumnAsSet();
+
+        assertThat(validRows).containsExactlyInAnyOrder(0L, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L);
+    }
+
+    @Test
+    public void testOriginalFileWithAttemptSuffix(@TempDir Path tempDir)
+            throws IOException
+    {
+        Location directory = copyDeleteDeltas(tempDir, "bucket_00000");
+        AcidInfo.Builder acidInfoBuilder = AcidInfo.builder(directory);
+        addDeleteDelta(acidInfoBuilder, 4L, 4L, OptionalInt.of(0), directory);
+        addDeleteDelta(acidInfoBuilder, 7L, 7L, OptionalInt.of(0), directory);
+        acidInfoBuilder.addOriginalFile(directory.appendPath("bucket_00000_0"), 10, 0);
+
+        OrcDeletedRows deletedRows = createOrcDeletedRows(acidInfoBuilder.buildWithRequiredOriginalFiles(0), "bucket_00000_0");
         Page testPage = createTestPage(0, 10);
         Block block = deletedRows.getMaskDeletedRowsFunction(testPage, OptionalLong.empty()).apply(testPage.getBlock(0));
         Set<Object> validRows = resultBuilder(SESSION, BIGINT)
@@ -201,10 +263,9 @@ public class TestOrcDeletedRows
         assertThat(block.getPositionCount()).isEqualTo(10);
     }
 
-    private static Location copyDeleteDeltas(String fileName)
+    private static Location copyDeleteDeltas(Path root, String fileName)
             throws IOException
     {
-        Path root = Files.createTempDirectory("hive4-delete-delta");
         for (String subdir : new String[] {"delete_delta_0000004_0000004_0000", "delete_delta_0000007_0000007_0000"}) {
             Path destDir = root.resolve(subdir);
             Files.createDirectories(destDir);
@@ -212,6 +273,11 @@ public class TestOrcDeletedRows
                 Files.copy(in, destDir.resolve(fileName));
             }
         }
+        return location(root);
+    }
+
+    private static Location location(Path root)
+    {
         String uri = root.toUri().toString();
         if (uri.endsWith("/")) {
             uri = uri.substring(0, uri.length() - 1);

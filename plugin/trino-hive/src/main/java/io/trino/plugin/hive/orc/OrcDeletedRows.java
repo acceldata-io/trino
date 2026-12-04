@@ -15,6 +15,7 @@ package io.trino.plugin.hive.orc;
 
 import com.google.common.collect.ImmutableSet;
 import io.trino.annotation.NotThreadSafe;
+import io.trino.filesystem.FileIterator;
 import io.trino.filesystem.Location;
 import io.trino.filesystem.TrinoFileSystem;
 import io.trino.filesystem.TrinoFileSystemFactory;
@@ -35,19 +36,19 @@ import jakarta.annotation.Nullable;
 
 import java.io.IOException;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static com.google.common.base.MoreObjects.toStringHelper;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.base.Verify.verify;
 import static io.airlift.slice.SizeOf.instanceSize;
 import static io.airlift.slice.SizeOf.sizeOfObjectArray;
-import static io.trino.plugin.hive.BackgroundHiveSplitLoader.hasAttemptId;
 import static io.trino.plugin.hive.HiveErrorCode.HIVE_BAD_DATA;
 import static io.trino.plugin.hive.HiveErrorCode.HIVE_CURSOR_ERROR;
 import static io.trino.plugin.hive.util.AcidTables.bucketFileName;
@@ -58,6 +59,8 @@ import static java.util.Objects.requireNonNull;
 @NotThreadSafe
 public class OrcDeletedRows
 {
+    private static final Pattern BUCKET_FILE_PATTERN = Pattern.compile("bucket_(\\d+)(?:_\\d+)?");
+
     private static final int ORIGINAL_TRANSACTION_INDEX = 0;
     private static final int BUCKET_ID_INDEX = 1;
     private static final int ROW_ID_INDEX = 2;
@@ -312,12 +315,20 @@ public class OrcDeletedRows
                 try {
                     if (currentPageSource == null) {
                         String deleteDeltaDirectory = deleteDeltaDirectories.next();
-                        for (Location candidate : deleteFileCandidates(acidInfo, deleteDeltaDirectory, sourceFileName)) {
-                            TrinoInputFile inputFile = fileSystem.newInputFile(candidate);
+                        Location directory = Location.of(acidInfo.getPartitionLocation()).appendPath(deleteDeltaDirectory);
+                        Optional<Location> deleteFile;
+                        if (!acidInfo.getOriginalFiles().isEmpty()) {
+                            deleteFile = Optional.of(bucketFileName(directory, acidInfo.getBucketId()));
+                        }
+                        else {
+                            currentPath = asDirectory(directory);
+                            deleteFile = findDeleteFile(fileSystem, currentPath, sourceFileName);
+                        }
+                        if (deleteFile.isPresent()) {
+                            currentPath = deleteFile.get();
+                            TrinoInputFile inputFile = fileSystem.newInputFile(currentPath);
                             if (inputFile.exists()) {
-                                currentPath = candidate;
                                 currentPageSource = pageSourceFactory.createPageSource(inputFile).orElseGet(EmptyPageSource::new);
-                                break;
                             }
                         }
                     }
@@ -391,24 +402,49 @@ public class OrcDeletedRows
         return sizeOfObjectArray(rowCount) + ((long) rowCount * RowId.INSTANCE_SIZE) + pageSize;
     }
 
-    private static List<Location> deleteFileCandidates(AcidInfo acidInfo, String deleteDeltaDirectory, String fileName)
+    private static Location asDirectory(Location directory)
     {
-        Location directory = Location.of(acidInfo.getPartitionLocation()).appendPath(deleteDeltaDirectory);
-        if (!acidInfo.getOriginalFiles().isEmpty()) {
-            // Original file format is different from delete delta, construct delete delta file path from bucket ID of original file.
-            return List.of(bucketFileName(directory, acidInfo.getBucketId()));
-        }
+        String path = directory.toString();
+        return path.endsWith("/") ? directory : Location.of(path + "/");
+    }
 
-        // Hive 4.1 writes the delete bucket with the same name as the data file, including the
-        // attempt suffix (bucket_00000_0). Trino writes the data file without that suffix, and
-        // older direct-insert tables keep the suffix only on the data file. Try the exact name
-        // first, then the other spelling if that file is absent.
-        Location exact = directory.appendPath(fileName);
-        if (!hasAttemptId(fileName)) {
-            return List.of(exact, directory.appendPath(fileName + "_0"));
+    private static Optional<Location> findDeleteFile(TrinoFileSystem fileSystem, Location directory, String sourceFileName)
+            throws IOException
+    {
+        OptionalInt bucketId = bucketNumber(sourceFileName);
+        Location exact = null;
+        Location sameBucket = null;
+        FileIterator files = fileSystem.listFiles(directory);
+        while (files.hasNext()) {
+            Location location = files.next().location();
+            String name = location.fileName();
+            if (name.equals("_orc_acid_version") || name.startsWith(".")) {
+                continue;
+            }
+            OptionalInt fileBucket = bucketNumber(name);
+            if (fileBucket.isEmpty() || bucketId.isEmpty() || fileBucket.getAsInt() != bucketId.getAsInt()) {
+                continue;
+            }
+            if (name.equals(sourceFileName)) {
+                exact = location;
+            }
+            else if (sameBucket == null) {
+                sameBucket = location;
+            }
         }
-        String stripped = fileName.substring(0, fileName.lastIndexOf('_'));
-        return List.of(exact, directory.appendPath(stripped));
+        if (exact != null) {
+            return Optional.of(exact);
+        }
+        return Optional.ofNullable(sameBucket);
+    }
+
+    private static OptionalInt bucketNumber(String fileName)
+    {
+        Matcher matcher = BUCKET_FILE_PATTERN.matcher(fileName);
+        if (!matcher.matches()) {
+            return OptionalInt.empty();
+        }
+        return OptionalInt.of(Integer.parseInt(matcher.group(1)));
     }
 
     private static class RowId
