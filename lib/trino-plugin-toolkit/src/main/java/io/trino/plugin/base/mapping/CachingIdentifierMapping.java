@@ -37,6 +37,7 @@ import static com.google.common.base.Verify.verify;
 import static io.trino.cache.SafeCaches.buildNonEvictableCacheWithWeakInvalidateAll;
 import static io.trino.spi.StandardErrorCode.GENERIC_INTERNAL_ERROR;
 import static java.util.Objects.requireNonNull;
+
 public final class CachingIdentifierMapping
         implements IdentifierMapping
 {
