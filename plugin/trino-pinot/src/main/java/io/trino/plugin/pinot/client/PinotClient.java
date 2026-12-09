@@ -58,6 +58,7 @@ import org.apache.pinot.common.response.broker.ResultTable;
 import org.apache.pinot.spi.data.Schema;
 
 import java.net.URI;
+import java.time.Duration;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -162,11 +163,11 @@ public class PinotClient
         this.httpClient = requireNonNull(httpClient, "httpClient is null");
         this.brokersForTableCache = buildNonEvictableCache(
                 CacheBuilder.newBuilder()
-                        .expireAfterWrite(config.getMetadataCacheExpiry().roundTo(TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS),
+                        .expireAfterWrite(Duration.ofMillis(config.getMetadataCacheExpiry().roundTo(TimeUnit.MILLISECONDS))),
                 CacheLoader.from(this::getAllBrokersForTable));
         this.allTablesCache = buildNonEvictableCache(
                 CacheBuilder.newBuilder()
-                        .refreshAfterWrite(config.getMetadataCacheExpiry().roundTo(TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS),
+                        .refreshAfterWrite(Duration.ofMillis(config.getMetadataCacheExpiry().roundTo(TimeUnit.MILLISECONDS))),
                 asyncReloading(CacheLoader.from(this::getAllTables), executor));
         this.controllerAuthenticationProvider = controllerAuthenticationProvider;
         this.brokerAuthenticationProvider = brokerAuthenticationProvider;

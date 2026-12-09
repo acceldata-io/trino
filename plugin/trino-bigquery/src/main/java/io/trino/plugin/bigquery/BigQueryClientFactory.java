@@ -27,8 +27,6 @@ import java.util.Set;
 import static io.trino.cache.CacheUtils.uncheckedCacheGet;
 import static io.trino.cache.SafeCaches.buildNonEvictableCache;
 import static java.util.Objects.requireNonNull;
-import static java.util.concurrent.TimeUnit.MILLISECONDS;
-
 public class BigQueryClientFactory
 {
     private final IdentityCacheMapping identityCacheMapping;
@@ -66,7 +64,7 @@ public class BigQueryClientFactory
         this.optionsConfigurers = requireNonNull(optionsConfigurers, "optionsConfigurers is null");
 
         CacheBuilder<Object, Object> cacheBuilder = CacheBuilder.newBuilder()
-                .expireAfterWrite(bigQueryConfig.getServiceCacheTtl().toMillis(), MILLISECONDS);
+                .expireAfterWrite(java.time.Duration.ofMillis(bigQueryConfig.getServiceCacheTtl().toMillis()));
 
         clientCache = buildNonEvictableCache(cacheBuilder);
     }
