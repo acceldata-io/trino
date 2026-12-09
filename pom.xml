@@ -545,7 +545,8 @@
             <dependency>
                 <groupId>com.google.errorprone</groupId>
                 <artifactId>error_prone_annotations</artifactId>
-                <version>${dep.errorprone.version}</version>
+                <!-- Guava 33.7.2-jre needs 2.50.0. The airbase parent manages 2.38.0, which fails RequireUpperBoundDeps. -->
+                <version>2.50.0</version>
             </dependency>
 
             <dependency>
