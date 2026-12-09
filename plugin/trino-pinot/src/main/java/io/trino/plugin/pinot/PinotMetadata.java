@@ -60,6 +60,7 @@ import io.trino.spi.type.ArrayType;
 import io.trino.spi.type.Type;
 import org.apache.pinot.spi.data.Schema;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -121,7 +122,7 @@ public class PinotMetadata
         this.typeConverter = requireNonNull(typeConverter, "typeConverter is null");
         this.pinotTableSchemaCache = buildNonEvictableCache(
                 CacheBuilder.newBuilder()
-                        .refreshAfterWrite(metadataCacheExpiryMillis, TimeUnit.MILLISECONDS),
+                        .refreshAfterWrite(Duration.ofMillis(metadataCacheExpiryMillis)),
                 asyncReloading(new CacheLoader<>()
                 {
                     @Override

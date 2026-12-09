@@ -47,8 +47,6 @@ import static io.airlift.concurrent.Threads.daemonThreadsNamed;
 import static io.trino.cache.SafeCaches.buildNonEvictableCache;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.Executors.newCachedThreadPool;
-import static java.util.concurrent.TimeUnit.MILLISECONDS;
-
 public class SharedHiveMetastoreCache
 {
     private final boolean enabled;
@@ -203,7 +201,7 @@ public class SharedHiveMetastoreCache
         {
             cache = buildNonEvictableCache(
                     CacheBuilder.newBuilder()
-                            .expireAfterWrite(userCacheTtl.toMillis(), MILLISECONDS)
+                            .expireAfterWrite(java.time.Duration.ofMillis(userCacheTtl.toMillis()))
                             .maximumSize(userCacheMaximumSize),
                     CacheLoader.from(cachingHiveMetastoreFactory::apply));
         }

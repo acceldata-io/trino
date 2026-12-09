@@ -39,8 +39,6 @@ import static java.lang.String.format;
 import static java.util.Locale.ENGLISH;
 import static java.util.Objects.requireNonNull;
 import static java.util.UUID.randomUUID;
-import static java.util.concurrent.TimeUnit.MILLISECONDS;
-
 public class ViewMaterializationCache
 {
     private static final Logger log = Logger.get(ViewMaterializationCache.class);
@@ -56,7 +54,7 @@ public class ViewMaterializationCache
     {
         this.destinationTableCache = buildNonEvictableCache(
                 CacheBuilder.newBuilder()
-                        .expireAfterWrite(config.getViewsCacheTtl().toMillis(), MILLISECONDS)
+                        .expireAfterWrite(java.time.Duration.ofMillis(config.getViewsCacheTtl().toMillis()))
                         .maximumSize(1000));
         this.viewMaterializationProject = config.getViewMaterializationProject();
         this.viewMaterializationDataset = config.getViewMaterializationDataset();
