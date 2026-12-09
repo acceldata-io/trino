@@ -27,6 +27,7 @@ import java.util.Set;
 import static io.trino.cache.CacheUtils.uncheckedCacheGet;
 import static io.trino.cache.SafeCaches.buildNonEvictableCache;
 import static java.util.Objects.requireNonNull;
+
 public class BigQueryClientFactory
 {
     private final IdentityCacheMapping identityCacheMapping;

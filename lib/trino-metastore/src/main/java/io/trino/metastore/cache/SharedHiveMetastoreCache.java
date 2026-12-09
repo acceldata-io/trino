@@ -47,6 +47,7 @@ import static io.airlift.concurrent.Threads.daemonThreadsNamed;
 import static io.trino.cache.SafeCaches.buildNonEvictableCache;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.Executors.newCachedThreadPool;
+
 public class SharedHiveMetastoreCache
 {
     private final boolean enabled;

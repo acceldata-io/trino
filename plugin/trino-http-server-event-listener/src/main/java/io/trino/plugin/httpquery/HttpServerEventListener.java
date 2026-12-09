@@ -35,6 +35,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.UriInfo;
 
 import java.util.List;
+
 import static java.util.Objects.requireNonNull;
 
 @Path("/v1/events")
