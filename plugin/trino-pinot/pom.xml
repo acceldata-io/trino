@@ -252,11 +252,11 @@
                 <version>1.6.12</version>
             </dependency>
 
-            <!-- snappy-java: 1.1.10.7 vs 1.1.10.8 -->
+            <!-- snappy-java: 1.1.10.7 vs 1.1.10.9. kafka-clients 3.7.2 requests 1.1.10.9. -->
             <dependency>
                 <groupId>org.xerial.snappy</groupId>
                 <artifactId>snappy-java</artifactId>
-                <version>1.1.10.8</version>
+                <version>1.1.10.9</version>
                 <exclusions>
                     <exclusion>
                         <groupId>org.osgi</groupId>
