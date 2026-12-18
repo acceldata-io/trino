@@ -55,8 +55,9 @@
                 <configuration>
                     <rules combine.self="override">
                         <requireFilesSize>
-                            <!-- Maven Central has a 1GB limit -->
-                            <maxsize>1073741824</maxsize>
+                            <!-- Upstream caps this at 1 GiB for Maven Central. ODP deploys to staging Nexus.
+                                 472.3.3.6.601-1001 packaged at 1076768912 bytes, so allow 1200 MiB. -->
+                            <maxsize>1258291200</maxsize>
                             <files>
                                 <file>${project.build.directory}/${project.artifactId}-${project.version}.tar.gz</file>
                             </files>
