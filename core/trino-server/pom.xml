@@ -81,6 +81,20 @@
                     <proc>none</proc>
                     <skip>${takari.skip}</skip>
                 </configuration>
+                <executions>
+                    <execution>
+                        <!-- Nexus returns HTTP 413 for this tarball once it exceeds 1 GiB.
+                             Keep building it locally for the RPM, but do not deploy it. -->
+                        <id>default-deploy</id>
+                        <phase>none</phase>
+                        <goals>
+                            <goal>deploy</goal>
+                        </goals>
+                        <configuration>
+                            <skip>true</skip>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>
